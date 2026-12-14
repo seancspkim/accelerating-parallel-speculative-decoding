@@ -1,9 +1,15 @@
+"""
+DeepSpec's generate_train_data.py with small tweaks for Nemotron.
+Use disable-thinking, default temperature, and default max-tokens.
+"""
+
 import argparse
 import json
 import os
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from transformers import AutoTokenizer
 
 from openai import OpenAI
 from tqdm import tqdm
@@ -34,6 +40,12 @@ def parse_args():
     thinking_group.add_argument("--disable-thinking", action="store_true")
     return parser.parse_args()
 
+def valid_conv(messages, tokenizer):
+    conv = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=False, enable_thinking=False)
+    prompt = tokenizer.apply_chat_template(messages[:-1], tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    conv_len = len(tokenizer.encode(conv, add_special_tokens=False))
+    prompt_len = len(tokenizer.encode(prompt, add_special_tokens=False))
+    return min(conv_len, 4096) - prompt_len >= 256
 
 def validate_args(args):
     if not 0.0 <= args.temperature <= 1.0:
@@ -104,7 +116,7 @@ def error_sample(sample, message):
 
 
 def call_sglang(args, server_address, sample, max_tokens=None):
-    conversations = sample.get("conversations")
+    conversations = sample.get("messages") 
     if not conversations:
         return error_sample(sample, "Missing conversations")
     if conversations[0].get("role") == "assistant":
@@ -139,7 +151,7 @@ def call_sglang(args, server_address, sample, max_tokens=None):
             response_message["thinking"] = response.choices[0].message.reasoning_content
         regenerated.append(response_message)
 
-    sample["conversations"] = regenerated
+    sample["messages"] = regenerated
     sample["status"] = "success"
     return sample
 
@@ -169,7 +181,7 @@ def validate_server(args, server_address, probe):
 
 
 def validate_servers(args):
-    probe = {"conversations": [{"role": "user", "content": "Hello"}]}
+    probe = {"messages": [{"role": "user", "content": "Hello"}]}
     server_results = {}
     server_count = len(args.server_address)
 
@@ -235,14 +247,19 @@ def write_finished_result(
     output_handle,
     error_handle,
     stats,
+    tokenizer,
 ):
     sample = future.result()
+    if sample["status"] == "success":
+        if not valid_conv(sample["messages"], tokenizer):
+            sample = error_sample(sample, "Not enough tokens for training")
+
     if sample["status"] == "error":
         error_handle.write(json.dumps(sample, ensure_ascii=False) + "\n")
         stats["errors"] += 1
         return
 
-    context_length = compute_context_length(sample.get("conversations", []))
+    context_length = compute_context_length(sample.get("messages", []))
     stats["context_sum"] += context_length
     stats["context_min"] = (
         context_length
@@ -273,6 +290,7 @@ def main():
     args = parse_args()
     validate_args(args)
     print_config(args)
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
 
     total_lines = count_lines(args.input_file_path)
     error_path = args.output_file_path.replace(".jsonl", "_error.jsonl")
@@ -334,7 +352,7 @@ def main():
                 for future in list(queues[server_address]):
                     if future.done():
                         write_finished_result(
-                            future, output_handle, error_handle, stats
+                            future, output_handle, error_handle, stats, tokenizer
                         )
                         queues[server_address].remove(future)
                         wrote_result = True
@@ -349,7 +367,7 @@ def main():
 
         for server_address in valid_servers:
             for future in queues[server_address]:
-                write_finished_result(future, output_handle, error_handle, stats)
+                write_finished_result(future, output_handle, error_handle, stats, tokenizer)
         progress.close()
 
     print("Processing completed.")

@@ -5,14 +5,14 @@ set -euo pipefail
 #   pip install "sglang[all]"
 # See https://docs.sglang.ai/get_started/install.html for details.
 
-model_path=Qwen/Qwen3-4B
-num_workers=8
+model_path=Qwen/Qwen3-8B
+num_workers=2
 start_port=30000
 start_nccl_port=31000
 host=0.0.0.0
 dtype=bfloat16
 mem_frac=0.9
-log_dir=logs/sglang_qwen3_4b
+log_dir=logs/sglang_qwen3_8b
 heartbeat_interval=300
 
 get_host_ip() {
@@ -99,7 +99,7 @@ for ((gpu_id = 0; gpu_id < num_workers; gpu_id++)); do
     log_file=${log_dir}/worker_${host_ip}_gpu_${gpu_id}_port_${port}.log
 
     echo "Starting sglang worker ip=${host_ip} gpu=${gpu_id} port=${port} nccl_port=${nccl_port} log=${log_file}"
-    CUDA_VISIBLE_DEVICES=${gpu_id} sglang serve \
+    CUDA_VISIBLE_DEVICES=${gpu_id} python -m sglang.launch_server \
         --model-path "${model_path}" \
         --host "${host}" \
         --port "${port}" \

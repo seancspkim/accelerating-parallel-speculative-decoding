@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
+import time
+from tqdm import tqdm
 
 import torch
 import torch.distributed as dist
@@ -133,6 +135,11 @@ def build_results_table(
         "#propose",
         "accept_len",
         "verify_rate",
+        "gen_time (s)",
+        "e2e tok/s",
+        "decode tok/s",
+        "ms/round",
+        "skip_rate",
     ]
     field_names.extend(f"accept_rate@{pos_idx}" for pos_idx in range(max_positions))
     table.field_names = field_names
@@ -154,6 +161,11 @@ def build_results_table(
             f"{metrics['draft_tokens_per_proposal']:.2f}+1",
             f"{metrics['acceptance_length']:.2f}",
             f"{metrics['verify_rate']:.4f}",
+            f"{metrics['generation_time']:.3f}",
+            f"{metrics['throughput']:.2f}",
+            f"{metrics['decoding_throughput']:.2f}",
+            f"{metrics['mean_round_latency']:.3f}",
+            f"{metrics['skip_rate']:.2%}" if metrics["skip_rate"] is not None else "-",
         ]
         row.extend(
             f"{accept_rate:.4f}" if accept_rate is not None else "-"
@@ -373,6 +385,8 @@ def generate_decoding_sample(
             proposal_lengths=proposal_lengths,
             accepted_draft_lengths=accepted_draft_lengths,
             verify_count=0,
+            decoding_time=0.0,
+            num_decoded_tokens=0,
         )
 
     context = init_context(
@@ -381,6 +395,9 @@ def generate_decoding_sample(
         position_ids=position_ids,
         num_input_tokens=num_input_tokens,
     )
+
+    torch.cuda.synchronize(device)
+    t_decode = time.perf_counter()
 
     while start < max_length:
         proposal = propose(
@@ -428,6 +445,8 @@ def generate_decoding_sample(
         if has_stop_token(new_token_ids, stop_token_ids):
             break
 
+    torch.cuda.synchronize(device)
+    decoding_time = time.perf_counter() - t_decode
     output_ids = output_ids[:, : min(start + 1, max_length)]
     output_ids = trim_output_ids(output_ids, num_input_tokens, stop_token_ids)
     return SimpleNamespace(
@@ -438,6 +457,8 @@ def generate_decoding_sample(
         proposal_lengths=proposal_lengths,
         accepted_draft_lengths=accepted_draft_lengths,
         verify_count=len(proposal_lengths),
+        decoding_time=decoding_time,
+        num_decoded_tokens=output_ids.shape[1] - num_input_tokens - 1,
     )
 
 
@@ -501,6 +522,16 @@ class BaseEvaluator:
                 accept_rates_by_position.append(
                     accepted_at_pos[pos_idx] / position_proposal_count
                 )
+        generation_time = metric_summary["generation_time"]
+        num_output_tokens = metric_summary["num_output_tokens"]
+        num_skipped = metric_summary["num_skipped"]
+        throughput = num_output_tokens / generation_time if generation_time > 0 else 0.0
+        decoding_time = metric_summary["decoding_time"]
+        num_decoded_tokens = metric_summary["num_decoded_tokens"]
+        decoding_throughput = num_decoded_tokens / decoding_time if decoding_time > 0 else 0.0
+        mean_round_latency = decoding_time / proposal_count * 1000 if proposal_count > 0 else 0.0        
+        skip_rate = num_skipped / proposal_count if proposal_count > 0 and self.args.accelerated_psd else None
+
         return {
             "dataset": dataset_name,
             "num_samples": int(metric_summary["sample_count"]),
@@ -508,6 +539,11 @@ class BaseEvaluator:
             "acceptance_length": acceptance_length,
             "verify_rate": verify_rate,
             "accept_rates_by_position": accept_rates_by_position,
+            "generation_time": generation_time,
+            "throughput": throughput,
+            "decoding_throughput": decoding_throughput,
+            "mean_round_latency": mean_round_latency,
+            "skip_rate": skip_rate,
         }
 
     def run_dataset(
@@ -526,26 +562,57 @@ class BaseEvaluator:
             dataset = dataset[:max_samples]
 
         stop_token_ids = resolve_stop_token_ids(self.target_model, self.tokenizer)
-        responses = []
+        inputs = []
         for idx in range(self.global_rank, len(dataset), self.world_size):
-            seed_all(int(self.args.seed) + idx)
-            instance = dataset[idx]
-            messages = [{"role": "user", "content": instance["turns"][0]}]
+            messages = [{"role": "user", "content": dataset[idx]["turns"][0]}]
             input_ids = encode_chat_messages(
                 self.tokenizer,
                 messages,
                 add_generation_prompt=True,
                 enable_thinking=False,
-                # enable_thinking=True,
             ).to(self.device)
-            responses.append(
+            inputs.append((idx, input_ids))
+        if inputs:
+            print(f"Warming up {dataset_name}...", flush=True)
+            _, longest_input = max(inputs, key=lambda item: item[1].shape[1])
+            self.generate_one_sample(
+                input_ids=longest_input,
+                stop_token_ids=stop_token_ids,
+            )
+            print(f"Warmup complete for {dataset_name}", flush=True)
+
+        responses = []
+        warmed_lengths = {longest_input.shape[1]} if inputs else set()
+        for idx, input_ids in tqdm(
+            inputs,
+            desc=dataset_name,
+            unit="sample",
+            disable=self.global_rank != 0,
+        ):
+            # warm up unseen prompt lengths outside measured generation
+            promptlen = input_ids.shape[1]
+            if (self.args.psd or self.args.accelerated_psd) and promptlen not in warmed_lengths:
                 self.generate_one_sample(
                     input_ids=input_ids,
                     stop_token_ids=stop_token_ids,
                 )
-            )
+                warmed_lengths.add(promptlen)
 
+            seed_all(int(self.args.seed) + idx)
+
+            for device_idx in range(torch.cuda.device_count()):
+                torch.cuda.synchronize(device_idx)
+            t0 = time.perf_counter()
+            response = self.generate_one_sample(
+                input_ids=input_ids,
+                stop_token_ids=stop_token_ids,
+            )
+            for device_idx in range(torch.cuda.device_count()):
+                torch.cuda.synchronize(device_idx)
+            response.generation_time = time.perf_counter() - t0
+            responses.append(response)
         return responses
+
 
     def allreduce_response_metrics(
         self,
@@ -616,6 +683,11 @@ class BaseEvaluator:
         )
         if position_tensor.numel() > 0:
             dist.all_reduce(position_tensor, op=dist.ReduceOp.SUM)
+        generation_time = sum(response.generation_time for response in responses)
+        decoding_time = sum(response.decoding_time for response in responses)
+        num_decoded_tokens = sum(response.num_decoded_tokens for response in responses)
+        num_output_tokens = sum(response.num_output_tokens for response in responses)
+        num_skipped = sum(getattr(response, "num_skipped", 0) for response in responses)
         return {
             "sample_count": int(scalar_tensor[0].item()),
             "proposal_count": int(scalar_tensor[1].item()),
@@ -627,6 +699,11 @@ class BaseEvaluator:
             "accepted_at_pos": position_tensor[
                 self.max_proposal_tokens :
             ].tolist(),
+            "generation_time": generation_time,
+            "decoding_time": decoding_time,
+            "num_decoded_tokens": num_decoded_tokens,
+            "num_output_tokens": num_output_tokens,
+            "num_skipped": num_skipped,
         }
 
     def log_tensorboard(self) -> None:
