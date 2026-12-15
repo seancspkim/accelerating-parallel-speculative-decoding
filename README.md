@@ -138,6 +138,10 @@ python eval_baseline.py ar \
 └── train.py                      # Train for speculative refinement
 ```
 
+## AI Use
+
+- Assisted with implementation and debugging of `profile_ablation.py`, `eval_skip.py`, `eval_baseline.py`, `profiling.py`, and `engine_target.py`.
+
 ## Acknowledgements
 
 - This repository builds on [DeepSpec](https://github.com/deepseek-ai/DeepSpec).
