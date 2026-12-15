@@ -1,84 +1,21 @@
-[ERROR] `get_h_target_live` is part of Qwen3Model.forward's signature, but not documented. Make sure to add it to the docstring of the function in /home/ubuntu/psd-hpml/modeling_qwen3.py.
-[ERROR] `get_h_target_live` is part of Qwen3ForCausalLM.forward's signature, but not documented. Make sure to add it to the docstring of the function in /home/ubuntu/psd-hpml/modeling_qwen3.py.
-Fetching 5 files:   0%|          | 0/5 [00:00<?, ?it/s]Fetching 5 files: 100%|██████████| 5/5 [00:00<00:00, 926.02it/s]
-Loading weights:   0%|          | 0/399 [00:00<?, ?it/s]Loading weights: 100%|██████████| 399/399 [00:00<00:00, 4925.88it/s]
-Loading weights:   0%|          | 0/64 [00:00<?, ?it/s]Loading weights: 100%|██████████| 64/64 [00:00<00:00, 5502.42it/s]
-/home/ubuntu/psd-hpml/.venv/lib/python3.12/site-packages/torch/nn/functional.py:2920: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
-  return torch.rms_norm(input, normalized_shape, weight, eps)
-gsm8k            sample= 277 rounds=  79 skipped=  69 instrumented=True
-math500          sample= 277 rounds= 122 skipped=  88 instrumented=True
-aime25           sample=  18 rounds=  82 skipped=  74 instrumented=True
-humaneval        sample=  64 rounds= 117 skipped=  95 instrumented=True
-mbpp             sample= 168 rounds= 106 skipped=  90 instrumented=True
-livecodebench    sample= 277 rounds=  84 skipped=  62 instrumented=True
-mt-bench         sample=  58 rounds=  30 skipped=  24 instrumented=True
-alpaca           sample= 277 rounds=  18 skipped=  14 instrumented=True
-arena-hard-v2    sample= 277 rounds= 217 skipped= 104 instrumented=True
-gsm8k            sample= 140 rounds=  41 skipped=  36 instrumented=True
-math500          sample= 140 rounds= 113 skipped=  95 instrumented=True
-aime25           sample=  24 rounds= 151 skipped= 119 instrumented=True
-humaneval        sample= 104 rounds=  64 skipped=  58 instrumented=True
-mbpp             sample= 254 rounds=  97 skipped=  73 instrumented=True
-livecodebench    sample= 140 rounds=  14 skipped=  12 instrumented=True
-mt-bench         sample=  75 rounds= 234 skipped= 143 instrumented=True
-alpaca           sample= 140 rounds= 130 skipped=  69 instrumented=True
-arena-hard-v2    sample= 140 rounds= 257 skipped= 165 instrumented=True
-gsm8k            sample= 326 rounds=  41 skipped=  31 instrumented=True
-math500          sample= 326 rounds= 113 skipped= 103 instrumented=True
-aime25           sample=  29 rounds= 154 skipped= 121 instrumented=True
-humaneval        sample= 116 rounds=  92 skipped=  79 instrumented=True
-mbpp             sample= 194 rounds=  64 skipped=  55 instrumented=True
-livecodebench    sample= 326 rounds=  87 skipped=  79 instrumented=True
-mt-bench         sample=  68 rounds= 162 skipped= 112 instrumented=True
-alpaca           sample= 326 rounds= 130 skipped=  88 instrumented=True
-arena-hard-v2    sample= 326 rounds= 380 skipped= 124 instrumented=True
-gsm8k            sample= 249 rounds=  85 skipped=  71 instrumented=True
-math500          sample= 249 rounds=  95 skipped=  90 instrumented=True
-aime25           sample=  14 rounds= 128 skipped= 109 instrumented=True
-humaneval        sample= 122 rounds=  71 skipped=  65 instrumented=True
-mbpp             sample=  92 rounds= 106 skipped=  80 instrumented=True
-livecodebench    sample= 249 rounds=  46 skipped=  44 instrumented=True
-mt-bench         sample=  26 rounds=  11 skipped=   7 instrumented=True
-alpaca           sample= 249 rounds=   3 skipped=   2 instrumented=True
-arena-hard-v2    sample= 249 rounds= 162 skipped=  91 instrumented=True
-gsm8k            sample=  37 rounds=  53 skipped=  43 instrumented=True
-math500          sample=  37 rounds=  69 skipped=  56 instrumented=True
-aime25           sample=  11 rounds= 130 skipped= 103 instrumented=True
-humaneval        sample= 117 rounds= 114 skipped=  93 instrumented=True
-mbpp             sample= 242 rounds=  45 skipped=  33 instrumented=True
-livecodebench    sample=  37 rounds=  41 skipped=  39 instrumented=True
-mt-bench         sample=  65 rounds= 159 skipped= 121 instrumented=True
-alpaca           sample=  37 rounds=  80 skipped=  55 instrumented=True
-arena-hard-v2    sample=  37 rounds= 191 skipped= 137 instrumented=True
+Valid rounds: 3152
+Maximum calibration uncertainty: 0.0184 ms
 
-===== Overall averages =====
-Valid rounds: 4602
-Successful refinement: 3308
-Fallback: 1294
-Success rate: 71.88%
-Component                 Success     Fallback   Difference
-round_ms                  21.5809      23.0907       1.5098
-target_ms                 19.9548      19.8593      -0.0955
-draft_ms                   6.2501       6.3209       0.0708
-speculative_ms             3.4803       3.4766      -0.0036
-verification_ms            0.1944       0.2210       0.0266
-finalization_ms            0.2042       1.9774       1.7732
-fallback_ms                0.0000       1.4216       1.4216
-Raw latency reduction: 6.54%
+SKIPPED (2165 rounds)
+Component          Start      End  Latency
+Target             0.000   19.511   19.511
+Backbone           0.377    6.106    5.729
+Prediction        15.686   17.366    1.680
+Refinement        17.366   19.147    1.782
+Critical path     19.511   20.730    1.219
 
-===== Matched averages =====
-Matched strata: 408
-Effective matched rounds per path: 983
-round_ms                  21.5752      23.0990       1.5237
-target_ms                 19.9210      19.9199      -0.0011
-draft_ms                   6.2384       6.2807       0.0423
-speculative_ms             3.4761       3.4766       0.0005
-verification_ms            0.2200       0.2199      -0.0001
-finalization_ms            0.2047       1.9794       1.7747
-fallback_ms                0.0000       1.4217       1.4217
-Matched full fallback penalty: 1.5237 ms
-Matched latency reduction: 6.60%
-Incremental finalization cost: 1.7747 ms
-Fallback replay cost: 1.4217 ms
-Additional finalization overhead estimate: 0.3529 ms
-\nSaved round measurements, trace, and timeline to profiles/final_20261215_125838
+FALLBACK (987 rounds)
+Component          Start      End  Latency
+Target             0.000   19.404   19.404
+Backbone           0.375    6.064    5.689
+Prediction        15.598   17.273    1.675
+Refinement        17.273   19.055    1.782
+Critical path     19.404   22.068    2.664
+
+Critical-path savings: 1.445 ms
+Critical-path savings relative to fallback round latency: 6.55%
