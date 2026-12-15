@@ -2,6 +2,19 @@
 
 Parallel speculative decoding framework accelerated with speculative refinement.
 
+## Results
+
+The benchmark results:
+
+| # | Method | Decoding throughput (tok/s) | Speedup |
+|---|---|---:|---:|
+| 0 | Baseline | 52.5 | 1.00× |
+| 1 | [EAGLE-3](https://arxiv.org/abs/2503.01840) | 96.7 | 1.84× |
+| 2 | [DFlash](https://arxiv.org/abs/2602.06036) | 149.4 | 2.85× |
+| 3 | [DSpark](https://arxiv.org/abs/2607.05147) | 167.5 | 3.19× |
+| 4 | [Parallel](https://arxiv.org/abs/2609.27396) | 174.1 | 3.31× |
+| 5 | **Accelerated Parallel** | **183.4** | **3.49×** |
+
 ## Setup
 
 To install dependencies:
@@ -39,17 +52,14 @@ cp out/step_200000/speculator.pt checkpoints/psd_speculator/
 
 ## Profiling
 
-Profile accelerated parallel speculative decoding with PyTorch profiler:
+Profile accelerated parallel speculative decoding with CUDA events:
 
 ```bash
-python profiling.py --prompt "Explain quantum mechanics."
+python profiling.py --benchmark --outdir profiles/benchmark
 ```
 
-This generates:
+This generates `profiles/benchmark/rounds.csv`.
 
-1. `profiles/trace.json`
-2. `profiles/cuda_stats.txt`
-3. `profiles/cpu_stats.txt`
 
 ## Evaluation
 
@@ -58,15 +68,35 @@ Run evaluation:
 ```bash
 python eval.py --accelerated-psd \
     --target_name_or_path Qwen/Qwen3-8B \
-    --draft_name_or_path checkpoints/mdflash
+    --draft_name_or_path checkpoints/mdflash \
+    --max-new-tokens 512
 ```
 
-This evaluates the benchmarks specified in `TASKS` inside `eval.py` and prints the results. There are also evaluators for vanilla [Parallel](https://arxiv.org/abs/2609.27396), [DSpark](https://arxiv.org/abs/2607.05147), [DFlash](https://arxiv.org/abs/2602.06036), and [EAGLE-3](https://arxiv.org/abs/2503.01840) in `deepspec/eval/`. You can run these with `eval.py`, or to evaluate the baseline:
+This evaluates the benchmarks specified in `TASKS` inside `eval.py` and prints the results. Use `--psd` instead of `--accelerated-psd` for vanilla [Parallel](https://arxiv.org/abs/2609.27396) speculative decoding. To evaluate [DSpark](https://arxiv.org/abs/2607.05147) and others:
 
 ```bash
-python eval_ar.py \
---target_name_or_path Qwen/Qwen3-8B \
---max-new-tokens 2048
+python eval_baseline.py dspark \
+    --target_name_or_path Qwen/Qwen3-8B \
+    --draft_name_or_path deepseek-ai/dspark_qwen3_8b_block7 \
+    --max-new-tokens 512
+
+python eval_baseline.py dflash \
+    --target_name_or_path Qwen/Qwen3-8B \
+    --draft_name_or_path deepseek-ai/dflash_qwen3_8b_block7 \
+    --max-new-tokens 512
+
+python eval_baseline.py eagle3 \
+    --target_name_or_path Qwen/Qwen3-8B \
+    --draft_name_or_path deepseek-ai/eagle3_qwen3_8b_ttt7 \
+    --max-new-tokens 512
+```
+
+and the autoregressive baseline:
+
+```bash
+python eval_baseline.py ar \
+    --target_name_or_path Qwen/Qwen3-8B \
+    --max-new-tokens 512
 ```
 
 ## File structure
@@ -92,14 +122,17 @@ python eval_ar.py \
 │   │   └── psd.py                # Evaluator: parallel speculative decoding
 │   └── ...                       
 ├── engine.py                     # Inference engine
+├── engine_target.py              # Optimized target execution
 ├── eval.py                       # Evaluate
 ├── eval_ar.py                    # Evaluate autoregressive baseline
 ├── eval_datasets                 # Benchmark datasets
+├── eval_baseline.py              # Evaluate baselines
 ├── model.py                      # Accelerated parallel speculative decoding framework
 ├── modeling_qwen3.py             # Qwen3 target
 ├── profiling.py                  # Profiler
 ├── psd.py                        # Parallel speculative decoding without speculative refinement 
 ├── requirements.txt
+├── results                       # Benchmark and profiling results
 └── train.py                      # Train for speculative refinement
 ```
 

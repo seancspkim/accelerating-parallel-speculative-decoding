@@ -187,9 +187,6 @@ def benchmark_profile():
     instrument("replay_target_graph", "target", model.target_stream, 0)
     instrument("replay_draft_graph", "draft", model.draft_stream, 1)
     instrument("replay_speculator_graph", "speculative", model.speculator_stream, 1)
-    instrument("verification", "verification", model.verification_stream, 1)
-    instrument("verify_speculation", "finalization", model.speculator_stream, 1)
-    instrument("replay_fallback_graph", "fallback", model.speculator_stream, 1)
 
     def finish_round(row):
         row["end"] = event(torch.cuda.current_stream(model.draft_device))
@@ -218,7 +215,6 @@ def benchmark_profile():
         result = original_forward(*args, **kwargs)
         current["accepted"] = int(result[-2])
         current["skipped"] = int(result[-1])
-        assert ("fallback" in current["events"]) == (not current["skipped"])
         sample_rows.append(current)
         return result
 
@@ -298,7 +294,7 @@ def benchmark_profile():
                     "round_ms": r["start"].elapsed_time(r["end"]),
                 }
 
-                for name in ("target", "draft", "speculative", "verification", "finalization", "fallback"):
+                for name in ("target", "draft", "speculative"):
                     values = r["events"].get(name)
                     if values is None:
                         row[name + "_start"] = ""
@@ -321,9 +317,9 @@ def benchmark_profile():
                 row["refinement_end"] = anchor + scale * r["refinement_end"]
                 row["refinement_ms"] = row["refinement_end"] - row["refinement_start"]
                 row["total_end"] = timestamp(r["end"], 1) - origin
-                row["overhead_start"] = row["target_end"]
-                row["overhead_end"] = row["total_end"] if row["skipped"] else row["fallback_start"]
-                row["overhead_ms"] = row["overhead_end"] - row["overhead_start"]
+                row["critical_start"] = row["target_end"]
+                row["critical_end"] = row["total_end"]
+                row["critical_ms"] = row["critical_end"] - row["critical_start"]
                 rows.append(row)
 
             print(f"{task}: {len(rows)} valid rounds collected", flush=True)
@@ -347,9 +343,7 @@ def benchmark_profile():
         print(f"\n===== {'SKIPPED' if skipped else 'FALLBACK'} AVERAGE ({len(group)} rounds) =====")
         print(f"{'Component':25s} {'Start':>10s} {'End':>10s} {'Latency':>10s}")
 
-        for name in ("target", "draft", "prediction", "refinement", "overhead", "fallback"):
-            if name == "fallback" and skipped:
-                continue
+        for name in ("target", "draft", "prediction", "refinement", "critical"):
             a = mean(r[name + "_start"] for r in group)
             b = mean(r[name + "_end"] for r in group)
             d = mean(r[name + "_ms"] for r in group)
