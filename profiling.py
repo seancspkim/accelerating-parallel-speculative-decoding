@@ -89,18 +89,20 @@ def main():
 
 
 def benchmark_profile():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--benchmark", action="store_true")
+    parser.add_argument("--outdir", default="profiles/benchmark")
+    benchmark_args = parser.parse_args()
+
     import csv
-    import sys
     import time
     import random
     import torch
     from pathlib import Path
-    from collections import defaultdict
     from statistics import mean
     from transformers import AutoTokenizer
-    from huggingface_hub import hf_hub_download
-    from deepspec.modeling.dspark.qwen3 import Qwen3DSparkModel
     from deepspec.eval.base_evaluator import load_and_process_dataset
+    from deepspec.modeling.dspark.qwen3 import Qwen3DSparkModel
     from deepspec.utils import seed_all
     from modeling_qwen3 import Qwen3ForCausalLM
     from model import AcceleratedPSD, Speculator, BLOCK
@@ -109,16 +111,10 @@ def benchmark_profile():
 
     SEED = 980406
     MAXLEN = 512
-    MIN_ROUNDS = 2000
-
-    outdir = Path(sys.argv[sys.argv.index('--outdir') + 1])
-    outdir.mkdir(parents=True, exist_ok=True)
 
     target_id = "Qwen/Qwen3-8B"
-    draft_id = "seankim42/Qwen3-8B-MDFlash"
-    speculator_path = hf_hub_download(repo_id="seankim42/Qwen3-8B-Speculative-Refinement", filename="checkpoints/step_200000/speculator.pt", local_files_only=True)
-
-    seed_all(SEED)
+    draft_id = DRAFT_ID
+    speculator_path = SPECULATOR_PATH
 
     target = Qwen3ForCausalLM.from_pretrained(target_id, dtype=torch.bfloat16, attn_implementation="sdpa").eval().requires_grad_(False)
     draft = Qwen3DSparkModel.from_pretrained(draft_id, dtype=torch.bfloat16, attn_implementation="sdpa").eval().requires_grad_(False)
@@ -126,292 +122,246 @@ def benchmark_profile():
     model = AcceleratedPSD(target, draft, speculator).eval()
     tokenizer = AutoTokenizer.from_pretrained(target_id)
 
-    datasets = {}
+    def event(stream, external=False):
+        e = torch.cuda.Event(enable_timing=True, external=external)
+        e.record(stream)
+        return e
 
-    for task, limit in TASKS:
-        dataset = load_and_process_dataset(task)
-        if len(dataset) > limit:
-            random.Random(SEED).shuffle(dataset)
-            dataset = dataset[:limit]
-        indices = list(range(len(dataset)))
-        random.Random(SEED).shuffle(indices)
-        datasets[task] = [(task, i, dataset[i]["turns"][0]) for i in indices]
+    def calibrate():
+        a = event(model.target_stream)
+        model.draft_stream.wait_event(a)
+        b = event(model.draft_stream)
+        model.target_stream.wait_event(b)
+        c = event(model.target_stream)
+        c.synchronize()
+        return a, b, c
 
+    phase_start = torch.cuda.Event(enable_timing=True, external=True)
+    phase_mid = torch.cuda.Event(enable_timing=True, external=True)
+    phase_end = torch.cuda.Event(enable_timing=True, external=True)
+
+    inside = False
     active = False
-    components = False
     current = None
     sample_rows = []
+
+    original_speculative = model.speculative_refine
+    original_refinement = model.refinement
     original_forward = model.forward
 
-    def timed_forward(*args, **kwargs):
-        nonlocal current
+    def speculative(*args, **kwargs):
+        nonlocal inside
+        inside = True
+        phase_start.record(model.speculator_stream)
+        try:
+            result = original_speculative(*args, **kwargs)
+            phase_end.record(model.speculator_stream)
+            return result
+        finally:
+            inside = False
 
-        now = time.perf_counter()
+    def refinement(*args, **kwargs):
+        if inside:
+            phase_mid.record(model.speculator_stream)
+        return original_refinement(*args, **kwargs)
 
-        if not active:
-            return original_forward(*args, **kwargs)
+    model.speculative_refine = speculative
+    model.refinement = refinement
 
-        if current is not None:
-            current["round_ms"] = (now - current["start"]) * 1000
-
-        current = {
-            "start": now,
-            "position": int(args[1]),
-            "fallback_calls": 0,
-            "cold": int(any(getattr(model, g) is None for g in ("target_graph", "draft_graph", "speculator_graph", "fallback_graph"))),
-            "last": 0,
-            "events": {},
-        }
-
-        result = original_forward(*args, **kwargs)
-
-        current["accepted"] = int(result[-2])
-        current["skipped"] = int(result[-1])
-
-        assert current["fallback_calls"] == 1 - current["skipped"]
-
-        sample_rows.append(current)
-        return result
-
-    model.forward = timed_forward
-
-    def instrument(method, label, stream):
+    def instrument(method, name, stream, device):
         original = getattr(model, method)
 
         def wrapped(*args, **kwargs):
             if not active:
                 return original(*args, **kwargs)
 
-            if label == "fallback":
-                current["fallback_calls"] += 1
-
-            if not components:
-                return original(*args, **kwargs)
-
-            start = torch.cuda.Event(enable_timing=True)
-            end = torch.cuda.Event(enable_timing=True)
-
-            start.record(stream)
+            start = event(stream)
             result = original(*args, **kwargs)
-            end.record(stream)
+            end = event(stream)
 
-            current["events"][label] = (start, end)
+            current["events"][name] = (start, end, device)
             return result
 
         setattr(model, method, wrapped)
 
-    instrument("replay_target_graph", "target", model.target_stream)
-    instrument("replay_draft_graph", "draft", model.draft_stream)
-    instrument("replay_speculator_graph", "speculative", model.speculator_stream)
-    instrument("verification", "verification", model.verification_stream)
-    instrument("verify_speculation", "finalization", model.speculator_stream)
-    instrument("replay_fallback_graph", "fallback", model.speculator_stream)
+    instrument("replay_target_graph", "target", model.target_stream, 0)
+    instrument("replay_draft_graph", "draft", model.draft_stream, 1)
+    instrument("replay_speculator_graph", "speculative", model.speculator_stream, 1)
+    instrument("verification", "verification", model.verification_stream, 1)
+    instrument("verify_speculation", "finalization", model.speculator_stream, 1)
+    instrument("replay_fallback_graph", "fallback", model.speculator_stream, 1)
 
-    warm_capacities = set()
+    def finish_round(row):
+        row["end"] = event(torch.cuda.current_stream(model.draft_device))
+        phase_end.synchronize()
+        anchor = row["events"]["speculative"][0]
+        row["prediction_start"] = anchor.elapsed_time(phase_start)
+        row["prediction_end"] = anchor.elapsed_time(phase_mid)
+        row["refinement_end"] = anchor.elapsed_time(phase_end)
 
-    def run_sample(item, instrumented):
-        nonlocal active, components, current, sample_rows
+    def forward(*args, **kwargs):
+        nonlocal current
 
-        task, index, text = item
-        prompt = encode(tokenizer, text)
-        promptlen = prompt.shape[1]
-        required = promptlen + MAXLEN + BLOCK + 1
-        capacity = max(1024, ((required + 511) // 512) * 512)
-
-        active = False
-
-        if capacity not in warm_capacities:
-            for attempt in range(3):
-                seed_all(SEED + 10000 + attempt)
-                generate(model, prompt, MAXLEN)
-                synchronize(model)
-                if model.fallback_graph is not None:
-                    break
-            warm_capacities.add(capacity)
-
-        seed_all(SEED + index)
-        synchronize(model)
-
-        current = None
-        sample_rows = []
-        components = instrumented
-        active = True
-
-        stats = {}
-        output, rounds, skipped, accepted = generate(model, prompt, MAXLEN, stats=stats)
-        synchronize(model)
-
-        end = time.perf_counter()
-        active = False
+        if not active:
+            return original_forward(*args, **kwargs)
 
         if current is not None:
-            current["round_ms"] = (end - current["start"]) * 1000
-            current["last"] = 1
+            finish_round(current)
 
-        assert len(sample_rows) == rounds
-        assert sum(r["skipped"] for r in sample_rows) == skipped
+        current = {
+            "start": event(torch.cuda.current_stream(model.draft_device)),
+            "position": int(args[1]),
+            "events": {},
+            "cold": any(getattr(model, g) is None for g in ("target_graph", "draft_graph", "speculator_graph", "fallback_graph")),
+        }
 
-        for r in sample_rows:
-            r["dataset"] = task
-            r["sample"] = index
-            r["prompt_tokens"] = promptlen
-            r["context_bucket"] = (r["position"] - promptlen + 1) // 128
+        result = original_forward(*args, **kwargs)
+        current["accepted"] = int(result[-2])
+        current["skipped"] = int(result[-1])
+        assert ("fallback" in current["events"]) == (not current["skipped"])
+        sample_rows.append(current)
+        return result
 
-            for component in ("target", "draft", "speculative", "verification", "finalization", "fallback"):
-                events = r["events"].get(component)
-                r[component + "_ms"] = events[0].elapsed_time(events[1]) if events else 0.0
+    model.forward = forward
 
-            del r["events"]
-            del r["start"]
+    datasets = {}
+    for task, limit in TASKS:
+        data = load_and_process_dataset(task)
+        if len(data) > limit:
+            random.Random(SEED).shuffle(data)
+            data = data[:limit]
+        indices = list(range(len(data)))
+        random.Random(SEED).shuffle(indices)
+        datasets[task] = [(i, data[i]["turns"][0]) for i in indices]
 
-        print(f"{task:16s} sample={index:4d} rounds={rounds:4d} skipped={skipped:4d} instrumented={instrumented}", flush=True)
-
-        return sample_rows
-
-    def valid(rows):
-        return [r for r in rows if not r["cold"] and not r["last"]]
-
-    def matched_groups(rows):
-        groups = defaultdict(lambda: {0: [], 1: []})
-
-        for r in rows:
-            key = (r["dataset"], r["sample"], r["accepted"], r["context_bucket"])
-            groups[key][r["skipped"]].append(r)
-
-        return [(g[0], g[1], min(len(g[0]), len(g[1]))) for g in groups.values() if g[0] and g[1]]
-
-    def summarize(rows, instrumented):
-        rows = valid(rows)
-
-        fallback = [r for r in rows if not r["skipped"]]
-        success = [r for r in rows if r["skipped"]]
-
-        print("\n===== Overall averages =====")
-        print(f"Valid rounds: {len(rows)}")
-        print(f"Successful refinement: {len(success)}")
-        print(f"Fallback: {len(fallback)}")
-        print(f"Success rate: {len(success) / len(rows):.2%}")
-
-        fields = ["round_ms"]
-
-        if instrumented:
-            fields += ["target_ms", "draft_ms", "speculative_ms", "verification_ms", "finalization_ms", "fallback_ms"]
-
-        print(f"{'Component':20s} {'Success':>12s} {'Fallback':>12s} {'Difference':>12s}")
-
-        for field in fields:
-            s = mean(r[field] for r in success)
-            f = mean(r[field] for r in fallback)
-            print(f"{field:20s} {s:12.4f} {f:12.4f} {f-s:12.4f}")
-
-        s = mean(r["round_ms"] for r in success)
-        f = mean(r["round_ms"] for r in fallback)
-
-        print(f"Raw latency reduction: {(f-s)/f:.2%}")
-
-        groups = matched_groups(rows)
-        weight = sum(w for _, _, w in groups)
-
-        assert weight > 0
-
-        print("\n===== Matched averages =====")
-        print(f"Matched strata: {len(groups)}")
-        print(f"Effective matched rounds per path: {weight}")
-
-        values = {}
-
-        for field in fields:
-            f = sum(w * mean(r[field] for r in a) for a, b, w in groups) / weight
-            s = sum(w * mean(r[field] for r in b) for a, b, w in groups) / weight
-            values[field] = (s, f)
-            print(f"{field:20s} {s:12.4f} {f:12.4f} {f-s:12.4f}")
-
-        s, f = values["round_ms"]
-
-        print(f"Matched full fallback penalty: {f-s:.4f} ms")
-        print(f"Matched latency reduction: {(f-s)/f:.2%}")
-
-        if instrumented:
-            s, f = values["finalization_ms"]
-            penalty = f - s
-            replay = values["fallback_ms"][1]
-
-            print(f"Incremental finalization cost: {penalty:.4f} ms")
-            print(f"Fallback replay cost: {replay:.4f} ms")
-            print(f"Additional finalization overhead estimate: {penalty-replay:.4f} ms")
-
-    def save(rows, filename):
-        with open(outdir / filename, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-            writer.writeheader()
-            writer.writerows(rows)
-
-
-    all_rows = []
-    trace_rows = []
-    traced = False
+    rows = []
+    warm_capacities = set()
+    calibration_errors = []
 
     for j in range(max(len(d) for d in datasets.values())):
-        for task in datasets:
-            if j >= len(datasets[task]):
+        for task, data in datasets.items():
+            if j >= len(data):
                 continue
 
-            item = datasets[task][j]
+            index, text = data[j]
+            prompt = encode(tokenizer, text)
+            required = prompt.shape[1] + MAXLEN + BLOCK + 1
+            capacity = max(1024, ((required + 511) // 512) * 512)
 
-            if task == "math500" and not traced:
-                prompt = encode(tokenizer, item[2])
-                required = prompt.shape[1] + MAXLEN + BLOCK + 1
-                capacity = max(1024, ((required + 511) // 512) * 512)
+            active = False
+            if capacity not in warm_capacities:
+                for attempt in range(3):
+                    seed_all(SEED + 10000 + attempt)
+                    generate(model, prompt, MAXLEN)
+                    synchronize(model)
+                    if model.fallback_graph is not None:
+                        break
+                warm_capacities.add(capacity)
 
-                if capacity not in warm_capacities:
-                    for attempt in range(3):
-                        seed_all(SEED + 10000 + attempt)
-                        generate(model, prompt, MAXLEN)
-                        synchronize(model)
-                        if model.fallback_graph is not None:
-                            break
-                    warm_capacities.add(capacity)
+            seed_all(SEED + index)
+            synchronize(model)
+            ref0, ref1, bracket0 = calibrate()
 
-                with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=False, profile_memory=False) as prof:
-                    trace_rows = run_sample(item, True)
+            current = None
+            sample_rows = []
+            active = True
 
-                prof.export_chrome_trace(str(outdir / "trace.json"))
-                save(trace_rows, "trace_rounds.csv")
-                traced = True
+            generate(model, prompt, MAXLEN)
+            synchronize(model)
+            finish_round(current)
+            synchronize(model)
 
-            else:
-                all_rows.extend(run_sample(item, True))
+            active = False
 
-        if j >= 4 and len(valid(all_rows)) >= MIN_ROUNDS:
+            end0, end1, bracket1 = calibrate()
+            offset = ref0.elapsed_time(bracket0) / 2
+            final_offset = (ref0.elapsed_time(end0) + ref0.elapsed_time(bracket1)) / 2
+            scale = (final_offset - offset) / ref1.elapsed_time(end1)
+            calibration_errors.append(max(offset, end0.elapsed_time(bracket1) / 2))
+
+            def timestamp(e, device):
+                if device == 0:
+                    return ref0.elapsed_time(e)
+                return offset + scale * ref1.elapsed_time(e)
+
+            for r in sample_rows[:-1]:
+                if r["cold"]:
+                    continue
+
+                origin = timestamp(r["events"]["target"][0], 0)
+                row = {
+                    "dataset": task,
+                    "sample": index,
+                    "position": r["position"],
+                    "accepted": r["accepted"],
+                    "skipped": r["skipped"],
+                    "round_ms": r["start"].elapsed_time(r["end"]),
+                }
+
+                for name in ("target", "draft", "speculative", "verification", "finalization", "fallback"):
+                    values = r["events"].get(name)
+                    if values is None:
+                        row[name + "_start"] = ""
+                        row[name + "_end"] = ""
+                        row[name + "_ms"] = 0.0
+                        continue
+
+                    a, b, device = values
+                    start = timestamp(a, device) - origin
+                    end = timestamp(b, device) - origin
+                    row[name + "_start"] = start
+                    row[name + "_end"] = end
+                    row[name + "_ms"] = end - start
+
+                anchor = row["speculative_start"]
+                row["prediction_start"] = anchor + scale * r["prediction_start"]
+                row["prediction_end"] = anchor + scale * r["prediction_end"]
+                row["prediction_ms"] = row["prediction_end"] - row["prediction_start"]
+                row["refinement_start"] = row["prediction_end"]
+                row["refinement_end"] = anchor + scale * r["refinement_end"]
+                row["refinement_ms"] = row["refinement_end"] - row["refinement_start"]
+                row["total_end"] = timestamp(r["end"], 1) - origin
+                row["overhead_start"] = row["target_end"]
+                row["overhead_end"] = row["total_end"] if row["skipped"] else row["fallback_start"]
+                row["overhead_ms"] = row["overhead_end"] - row["overhead_start"]
+                rows.append(row)
+
+            print(f"{task}: {len(rows)} valid rounds collected", flush=True)
+
+        if j >= 2 and len(rows) >= 2000:
             break
 
-    save(all_rows, "rounds.csv")
-    summarize(all_rows, True)
+    out = Path(benchmark_args.outdir)
+    out.mkdir(parents=True, exist_ok=True)
 
-    import json
+    with open(out / "rounds.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
-    with open(outdir / "trace.json") as f:
-        events = json.load(f)["traceEvents"]
+    print(f"\nMaximum calibration uncertainty estimate: {max(calibration_errors):.4f} ms")
 
-    gpu = sorted([e for e in events if e.get("cat") == "gpu_user_annotation" and e.get("ph") == "X"], key=lambda e: e["ts"])
-    targets = [e for e in gpu if e["name"] == "target_forward"]
+    for skipped in (1, 0):
+        group = [r for r in rows if r["skipped"] == skipped]
 
-    assert len(targets) == len(trace_rows), (len(targets), len(trace_rows))
+        print(f"\n===== {'SKIPPED' if skipped else 'FALLBACK'} AVERAGE ({len(group)} rounds) =====")
+        print(f"{'Component':25s} {'Start':>10s} {'End':>10s} {'Latency':>10s}")
 
-    with open(outdir / "timeline.csv", "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["round", "skipped", "component", "start_ms", "end_ms", "latency_ms"])
+        for name in ("target", "draft", "prediction", "refinement", "overhead", "fallback"):
+            if name == "fallback" and skipped:
+                continue
+            a = mean(r[name + "_start"] for r in group)
+            b = mean(r[name + "_end"] for r in group)
+            d = mean(r[name + "_ms"] for r in group)
+            print(f"{name:25s} {a:10.3f} {b:10.3f} {d:10.3f}")
 
-        for i in range(1, len(targets)-1):
-            start = targets[i]["ts"]
-            end = targets[i+1]["ts"]
-            for e in gpu:
-                if start <= e["ts"] < end:
-                    a = (e["ts"] - start) / 1000
-                    b = a + e["dur"] / 1000
-                    writer.writerow([i, trace_rows[i]["skipped"], e["name"], a, b, b-a])
+        print(f"Mean end-to-end round: {mean(r['round_ms'] for r in group):.4f} ms")
 
-    print("\\nSaved round measurements, trace, and timeline to", outdir)
+    s = mean(r["round_ms"] for r in rows if r["skipped"])
+    f = mean(r["round_ms"] for r in rows if not r["skipped"])
+
+    print(f"\nLatency saved: {f-s:.4f} ms")
+    print(f"Latency reduction: {(f-s)/f:.2%}")
 
 
 if __name__ == "__main__":
