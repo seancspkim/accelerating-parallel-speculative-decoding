@@ -6,14 +6,14 @@ Parallel speculative decoding framework accelerated with speculative refinement.
 
 The benchmark results:
 
-| # | Method | Decoding throughput (tok/s) | Speedup |
+| # | Method | Throughput | Speedup |
 |---|---|---:|---:|
-| 0 | Baseline | 52.5 | 1.00× |
-| 1 | [EAGLE-3](https://arxiv.org/abs/2503.01840) | 96.7 | 1.84× |
-| 2 | [DFlash](https://arxiv.org/abs/2602.06036) | 149.4 | 2.85× |
-| 3 | [DSpark](https://arxiv.org/abs/2607.05147) | 167.5 | 3.19× |
-| 4 | [Parallel](https://arxiv.org/abs/2609.27396) | 174.1 | 3.31× |
-| 5 | **Accelerated Parallel** | **183.4** | **3.49×** |
+| 0 | Baseline | 52.3 | 1.00× |
+| 1 | [EAGLE-3](https://arxiv.org/abs/2503.01840) | 95.5 | 1.83× |
+| 2 | [DFlash](https://arxiv.org/abs/2602.06036) | 146.5 | 2.80× |
+| 3 | [DSpark](https://arxiv.org/abs/2607.05147) | 163.9 | 3.14× |
+| 4 | [Parallel](https://arxiv.org/abs/2609.27396) | 168.9 | 3.23× |
+| 5 | **Accelerated Parallel** | **177.6** | **3.40×** |
 
 ## Setup
 
@@ -127,20 +127,22 @@ python eval_baseline.py ar \
 ├── eval_ar.py                    # Evaluate autoregressive baseline
 ├── eval_datasets                 # Benchmark datasets
 ├── eval_baseline.py              # Evaluate baselines
-├── eval_skip.py                  # Evaluate skip rates
 ├── model.py                      # Accelerated parallel speculative decoding framework
 ├── modeling_qwen3.py             # Qwen3 target
 ├── profiling.py                  # Profiler
-├── profile_ablation.py           # CUDA graph ablations
 ├── psd.py                        # Parallel speculative decoding without speculative refinement
 ├── requirements.txt
 ├── results                       # Benchmark and profiling results
 └── train.py                      # Train for speculative refinement
 ```
 
+## Training Dashboard
+
+[W&B exports](results/dashboard/).
+
 ## AI Use
 
-- Assisted with implementation and debugging of `profile_ablation.py`, `eval_skip.py`, `eval_baseline.py`, `profiling.py`, and `engine_target.py`.
+- Assisted with implementation and debugging of `eval_baseline.py`, `profiling.py`, and `engine_target.py`.
 
 ## Acknowledgements
 
