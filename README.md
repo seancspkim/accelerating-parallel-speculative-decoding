@@ -121,6 +121,7 @@ python eval_baseline.py ar \
 │   │   ├── eagle3                # Evaluator: EAGLE-3
 │   │   └── psd.py                # Evaluator: parallel speculative decoding
 │   └── ...
+├── deliverables                  # Final project report and presentation
 ├── engine.py                     # Inference engine
 ├── engine_target.py              # Optimized target execution
 ├── eval.py                       # Evaluate
@@ -135,6 +136,10 @@ python eval_baseline.py ar \
 ├── results                       # Benchmark and profiling results
 └── train.py                      # Train for speculative refinement
 ```
+
+## Team Information
+
+Team 44 — Sean Kim (dk3058)
 
 ## Training Dashboard
 
