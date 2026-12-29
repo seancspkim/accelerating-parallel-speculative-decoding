@@ -1,4 +1,4 @@
-# Accelerating Parallel Speculative Decoding (updated version, post-submission)
+# Accelerating Parallel Speculative Decoding (updated, post-submission)
 
 Parallel speculative decoding framework accelerated with speculative refinement.
 
@@ -67,7 +67,7 @@ This generates `profile_bench.csv` in the output directory.
 Run evaluation:
 
 ```bash
-python eval.py --method accelerated-psd \
+CUDA_VISIBLE_DEVICES=0,1 python eval.py --method accelerated-psd \
     --target_name_or_path Qwen/Qwen3-8B \
     --draft_name_or_path checkpoints/mdflash \
     --max-new-tokens 512
@@ -76,17 +76,17 @@ python eval.py --method accelerated-psd \
 This evaluates the benchmarks specified in `TASKS` inside `eval.py` and prints the results. Use `--method psd` instead of `--method accelerated-psd` for vanilla [Parallel](https://arxiv.org/abs/2609.27396) speculative decoding. To evaluate [DSpark](https://arxiv.org/abs/2607.05147) and others:
 
 ```bash
-python eval.py --method dspark \
+CUDA_VISIBLE_DEVICES=0 python eval.py --method dspark \
     --target_name_or_path Qwen/Qwen3-8B \
     --draft_name_or_path deepseek-ai/dspark_qwen3_8b_block7 \
     --max-new-tokens 512
 
-python eval.py --method dflash \
+CUDA_VISIBLE_DEVICES=0 python eval.py --method dflash \
     --target_name_or_path Qwen/Qwen3-8B \
     --draft_name_or_path deepseek-ai/dflash_qwen3_8b_block7 \
     --max-new-tokens 512
 
-python eval.py --method eagle3 \
+CUDA_VISIBLE_DEVICES=0 python eval.py --method eagle3 \
     --target_name_or_path Qwen/Qwen3-8B \
     --draft_name_or_path deepseek-ai/eagle3_qwen3_8b_ttt7 \
     --max-new-tokens 512
@@ -95,7 +95,7 @@ python eval.py --method eagle3 \
 and the autoregressive baseline:
 
 ```bash
-python eval.py --method ar \
+CUDA_VISIBLE_DEVICES=0 python eval.py --method ar \
     --target_name_or_path Qwen/Qwen3-8B \
     --max-new-tokens 512
 ```
