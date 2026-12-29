@@ -1,0 +1,63 @@
+[ERROR] `get_h_target_live` is part of Qwen3Model.forward's signature, but not documented. Make sure to add it to the docstring of the function in /home/ubuntu/accelerating-parallel-speculative-decoding/modeling_qwen3.py.
+[ERROR] `get_h_target_live` is part of Qwen3ForCausalLM.forward's signature, but not documented. Make sure to add it to the docstring of the function in /home/ubuntu/accelerating-parallel-speculative-decoding/modeling_qwen3.py.
+Fetching 5 files: 100%|█████████████████████████████████████████████████| 5/5 [00:00<00:00, 1700.44it/s]
+Download complete:                                                                  |  0.00B            
+Reconstruction complete: |                                                 |  0.00B /  0.00B            
+Loading weights: 100%|█████████████████████████████████████████████| 399/399 [00:00<00:00, 11836.67it/s]
+Loading weights: 100%|███████████████████████████████████████████████| 64/64 [00:00<00:00, 11740.53it/s]
+tokenizer_config.json: 100%|███████████████████████████████████████| 9.73k/9.73k [00:00<00:00, 30.0MB/s]
+vocab.json: 100%|██████████████████████████████████████████████████| 2.78M/2.78M [00:00<00:00, 35.7MB/s]
+merges.txt: 100%|██████████████████████████████████████████████████| 1.67M/1.67M [00:00<00:00, 24.9MB/s]
+tokenizer.json: downloading bytes: █████████████████████████████████████████████████| 3.40MB,  333kB/s  
+tokenizer.json: reconstructing file: 100%|█████████████████████████████████| 11.4MB / 11.4MB, 1.12MB/s  
+/home/ubuntu/accelerating-parallel-speculative-decoding/.venv/lib/python3.12/site-packages/torch/nn/functional.py:2920: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return torch.rms_norm(input, normalized_shape, weight, eps)
+gsm8k: 54 rounds profiled
+math500: 131 rounds profiled
+aime25: 240 rounds profiled
+humaneval: 334 rounds profiled
+mbpp: 384 rounds profiled
+livecodebench: 400 rounds profiled
+mt-bench: 639 rounds profiled
+alpaca: 668 rounds profiled
+arena-hard-v2: 821 rounds profiled
+gsm8k: 859 rounds profiled
+math500: 965 rounds profiled
+aime25: 1104 rounds profiled
+humaneval: 1199 rounds profiled
+mbpp: 1300 rounds profiled
+livecodebench: 1331 rounds profiled
+mt-bench: 1361 rounds profiled
+alpaca: 1408 rounds profiled
+arena-hard-v2: 1532 rounds profiled
+gsm8k: 1635 rounds profiled
+math500: 1690 rounds profiled
+aime25: 1813 rounds profiled
+humaneval: 1889 rounds profiled
+mbpp: 1968 rounds profiled
+livecodebench: 1990 rounds profiled
+mt-bench: 2069 rounds profiled
+alpaca: 2240 rounds profiled
+arena-hard-v2: 2334 rounds profiled
+
+maximum calibration uncertainty estimate: 0.0133 ms
+
+Stats for SKIPPED rounds
+number of rounds: 1798
+target: start=0.000 ms, end=19.273 ms, latency=19.273 ms
+draft: start=0.334 ms, end=5.489 ms, latency=5.156 ms
+prediction: start=15.479 ms, end=17.154 ms, latency=1.675 ms
+refinement: start=17.154 ms, end=18.954 ms, latency=1.800 ms
+critical: start=19.273 ms, end=20.016 ms, latency=0.744 ms
+Avg. end-to-end round latency: 20.1306 ms
+
+Stats for FALLBACK rounds
+number of rounds: 536
+target: start=0.000 ms, end=19.299 ms, latency=19.299 ms
+draft: start=0.337 ms, end=5.492 ms, latency=5.156 ms
+prediction: start=15.504 ms, end=17.175 ms, latency=1.671 ms
+refinement: start=17.175 ms, end=18.975 ms, latency=1.800 ms
+critical: start=19.299 ms, end=21.589 ms, latency=2.290 ms
+Avg. end-to-end round latency: 21.7050 ms
+
+Latency reduction: 1.5743 ms (7.25%)

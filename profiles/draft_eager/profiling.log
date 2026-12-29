@@ -1,0 +1,58 @@
+[ERROR] `get_h_target_live` is part of Qwen3Model.forward's signature, but not documented. Make sure to add it to the docstring of the function in /home/ubuntu/accelerating-parallel-speculative-decoding/modeling_qwen3.py.
+[ERROR] `get_h_target_live` is part of Qwen3ForCausalLM.forward's signature, but not documented. Make sure to add it to the docstring of the function in /home/ubuntu/accelerating-parallel-speculative-decoding/modeling_qwen3.py.
+Fetching 5 files: 100%|█████████████████████████████████████████████████| 5/5 [00:00<00:00, 1523.21it/s]
+Download complete:                                                                  |  0.00B            
+Reconstruction complete: |                                                 |  0.00B /  0.00B            
+Loading weights: 100%|█████████████████████████████████████████████| 399/399 [00:00<00:00, 11981.24it/s]
+Loading weights: 100%|███████████████████████████████████████████████| 64/64 [00:00<00:00, 11923.05it/s]
+/home/ubuntu/accelerating-parallel-speculative-decoding/.venv/lib/python3.12/site-packages/torch/nn/functional.py:2920: UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /pytorch/aten/src/ATen/native/layer_norm.cpp:344.)
+  return torch.rms_norm(input, normalized_shape, weight, eps)
+gsm8k: 50 rounds profiled
+math500: 127 rounds profiled
+aime25: 236 rounds profiled
+humaneval: 330 rounds profiled
+mbpp: 380 rounds profiled
+livecodebench: 396 rounds profiled
+mt-bench: 635 rounds profiled
+alpaca: 664 rounds profiled
+arena-hard-v2: 859 rounds profiled
+gsm8k: 897 rounds profiled
+math500: 1003 rounds profiled
+aime25: 1116 rounds profiled
+humaneval: 1211 rounds profiled
+mbpp: 1312 rounds profiled
+livecodebench: 1343 rounds profiled
+mt-bench: 1373 rounds profiled
+alpaca: 1420 rounds profiled
+arena-hard-v2: 1544 rounds profiled
+gsm8k: 1647 rounds profiled
+math500: 1702 rounds profiled
+aime25: 1825 rounds profiled
+humaneval: 1901 rounds profiled
+mbpp: 1980 rounds profiled
+livecodebench: 2002 rounds profiled
+mt-bench: 2081 rounds profiled
+alpaca: 2252 rounds profiled
+arena-hard-v2: 2346 rounds profiled
+
+maximum calibration uncertainty estimate: 0.0154 ms
+
+Stats for SKIPPED rounds
+number of rounds: 1804
+target: start=0.000 ms, end=19.308 ms, latency=19.308 ms
+draft: start=0.335 ms, end=6.755 ms, latency=6.419 ms
+prediction: start=15.491 ms, end=17.240 ms, latency=1.749 ms
+refinement: start=17.240 ms, end=19.165 ms, latency=1.925 ms
+critical: start=19.308 ms, end=20.056 ms, latency=0.749 ms
+Avg. end-to-end round latency: 20.1708 ms
+
+Stats for FALLBACK rounds
+number of rounds: 542
+target: start=0.000 ms, end=19.401 ms, latency=19.401 ms
+draft: start=0.340 ms, end=6.768 ms, latency=6.428 ms
+prediction: start=15.571 ms, end=17.316 ms, latency=1.745 ms
+refinement: start=17.316 ms, end=19.240 ms, latency=1.925 ms
+critical: start=19.401 ms, end=21.836 ms, latency=2.435 ms
+Avg. end-to-end round latency: 21.9537 ms
+
+Latency reduction: 1.7829 ms (8.12%)

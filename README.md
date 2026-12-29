@@ -1,4 +1,4 @@
-# Accelerating Parallel Speculative Decoding
+# Accelerating Parallel Speculative Decoding (updated version, post-submission)
 
 Parallel speculative decoding framework accelerated with speculative refinement.
 
@@ -55,10 +55,11 @@ cp out/step_200000/speculator.pt checkpoints/psd_speculator/
 Profile accelerated parallel speculative decoding with CUDA events:
 
 ```bash
-python profiling.py --bench
+EAGER_DRAFT=0 python profiling.py --bench --outdir profiles/draft_optimized
+EAGER_DRAFT=1 python profiling.py --bench --outdir profiles/draft_eager
 ```
 
-This generates `profiles/profile_bench.csv`.
+This generates `profile_bench.csv` in the output directory.
 
 
 ## Evaluation
@@ -130,6 +131,7 @@ python eval.py --method ar \
 ├── model.py                      # Accelerated parallel speculative decoding framework
 ├── modeling_qwen3.py             # Qwen3 target with speculative refinement support
 ├── profiling.py                  # Profiler
+├── profiles                      # Post-submission profiling results
 ├── psd.py                        # Parallel speculative decoding without speculative refinement
 ├── requirements.txt
 ├── results                       # Benchmark and profiling results
@@ -143,7 +145,8 @@ python eval.py --method ar \
 - changed `profiling.py` to write its benchmark profiling results to `profile_bench.csv`
 - simplified `eval.py` to encompass `eval_baseline.py`
 - renamed and moved `eval_ar.py` to `deepspec/eval/ar.py`
-- modifications to readme (profiling, eval, file structure) 
+- added profiling results in `profiles/draft_optimized` and `profiles/draft_eager`
+- modifications to readme (profiling, eval, file structure)
 
 ## Team Information
 
