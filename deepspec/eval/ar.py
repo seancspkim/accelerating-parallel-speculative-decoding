@@ -1,5 +1,5 @@
 """
-Autoregressive baseline
+Evaluator for autoregressive baseline.
 """
 
 import argparse
@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from transformers import AutoTokenizer, AutoModelForCausalLM, DynamicCache
 from deepspec.eval.base_evaluator import BaseEvaluator
 from deepspec.utils import CustomJSONEncoder
-from eval import TASKS
 
 DTYPE = torch.bfloat16
 
@@ -130,6 +129,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=980406)
     args = parser.parse_args()
 
+    from eval import TASKS
     args.tasks = list(TASKS)
     args.draft_name_or_path = "AR"
     args.psd = False

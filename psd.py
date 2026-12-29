@@ -1,12 +1,10 @@
-"""
-Parallel speculative decoding without speculative refinement.
-"""
+"""Vanilla parallel speculative decoding without speculative refinement."""
 
+import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from deepspec.modeling.dspark.common import extract_context_feature
-from modeling_qwen3 import Qwen3ForCausalLM
 from torch.profiler import record_function
 
 BLOCK = 7
@@ -208,40 +206,49 @@ class PSD(nn.Module):
 
         self.update_context_kv(h_target, verification_idx)
 
-        def draft_forward():
-            q = torch.cat([self.static_draft_spine, self.static_placeholders], dim=1)
-            q_embd = self.draft_model.embed_tokens(q)
-            q_indices = (self.static_query_offsets + self.static_verification_idx).unsqueeze(0)
-            with record_function("mdflash_attention_mask"):
-                attn_mask = self.get_attention_mask()
-            with record_function("draft_backbone_forward"):
-                h_backbone = self.draft_model._forward_backbone(position_ids=q_indices, attention_mask=attn_mask, noise_embedding=q_embd, context_kv=self.static_context_kv)
-            h_backbone = h_backbone[:, BLOCK + 1:]
-            with record_function("draft_compute_logits"):
-                unrefined_logits = self.draft_model.compute_logits(h_backbone)
-            with record_function("reshape_draft_outputs"):
-                h_backbone = h_backbone.reshape(BLOCK + 1, BLOCK, -1) 
-                unrefined_logits = unrefined_logits.reshape(BLOCK + 1, BLOCK, -1) 
-            return h_backbone, unrefined_logits
+        if os.getenv("EAGER_DRAFT") == "1":
+            return
 
         with torch.cuda.stream(self.draft_stream):
             for _ in range(3):
-                draft_forward()
+                self.draft_forward()
 
         self.draft_stream.synchronize()
 
         self.draft_graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.draft_graph, stream=self.draft_stream):
-            self.static_draft_h, self.static_draft_logits = draft_forward()
+            self.static_draft_h, self.static_draft_logits = self.draft_forward()
+
+    def draft_forward(self):
+        q = torch.cat([self.static_draft_spine, self.static_placeholders], dim=1)
+        q_embd = self.draft_model.embed_tokens(q)
+        q_indices = (self.static_query_offsets + self.static_verification_idx).unsqueeze(0)
+        with record_function("mdflash_attention_mask"):
+            attn_mask = self.get_attention_mask()
+        with record_function("draft_backbone_forward"):
+            h_backbone = self.draft_model._forward_backbone(position_ids=q_indices, attention_mask=attn_mask, noise_embedding=q_embd, context_kv=self.static_context_kv)
+        h_backbone = h_backbone[:, BLOCK + 1:]
+        with record_function("draft_compute_logits"):
+            unrefined_logits = self.draft_model.compute_logits(h_backbone)
+        with record_function("reshape_draft_outputs"):
+            h_backbone = h_backbone.reshape(BLOCK + 1, BLOCK, -1)
+            unrefined_logits = unrefined_logits.reshape(BLOCK + 1, BLOCK, -1)
+        return h_backbone, unrefined_logits
 
     @torch.inference_mode()
     def replay_draft_graph(self, cache, verification_idx, draft_spine, h_target):
         """ Replay draft graph """
-        if self.draft_graph is None:
+        eager = os.getenv("EAGER_DRAFT") == "1"
+        if eager:
+            if self.static_context_kv is None:
+                self.capture_draft_graph(cache, verification_idx, draft_spine, h_target)
+        elif self.draft_graph is None:
             self.capture_draft_graph(cache, verification_idx, draft_spine, h_target)
         self.static_draft_spine.copy_(draft_spine)
         self.static_verification_idx.fill_(verification_idx)
         self.update_context_kv(h_target, verification_idx)
+        if eager:
+            return self.draft_forward()
         self.draft_graph.replay()
         return self.static_draft_h, self.static_draft_logits
 
@@ -266,6 +273,8 @@ class PSD(nn.Module):
     @torch.inference_mode()
     def replay_fallback_graph(self, h_backbone, unrefined_logits, cond_token):
         """ Replay fallback refinement graph """
+        if os.getenv("EAGER_DRAFT") == "1":
+            return self.refinement(h_backbone, unrefined_logits, cond_token)
         if self.fallback_graph is None:
             self.capture_fallback_graph(h_backbone, unrefined_logits, cond_token)
         self.static_fallback_h_backbone.copy_(h_backbone)

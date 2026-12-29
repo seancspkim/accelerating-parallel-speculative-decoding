@@ -55,10 +55,10 @@ cp out/step_200000/speculator.pt checkpoints/psd_speculator/
 Profile accelerated parallel speculative decoding with CUDA events:
 
 ```bash
-python profiling.py --benchmark --outdir profiles/benchmark
+python profiling.py --bench
 ```
 
-This generates `profiles/benchmark/rounds.csv`.
+This generates `profiles/profile_bench.csv`.
 
 
 ## Evaluation
@@ -66,26 +66,26 @@ This generates `profiles/benchmark/rounds.csv`.
 Run evaluation:
 
 ```bash
-python eval.py --accelerated-psd \
+python eval.py --method accelerated-psd \
     --target_name_or_path Qwen/Qwen3-8B \
     --draft_name_or_path checkpoints/mdflash \
     --max-new-tokens 512
 ```
 
-This evaluates the benchmarks specified in `TASKS` inside `eval.py` and prints the results. Use `--psd` instead of `--accelerated-psd` for vanilla [Parallel](https://arxiv.org/abs/2609.27396) speculative decoding. To evaluate [DSpark](https://arxiv.org/abs/2607.05147) and others:
+This evaluates the benchmarks specified in `TASKS` inside `eval.py` and prints the results. Use `--method psd` instead of `--method accelerated-psd` for vanilla [Parallel](https://arxiv.org/abs/2609.27396) speculative decoding. To evaluate [DSpark](https://arxiv.org/abs/2607.05147) and others:
 
 ```bash
-python eval_baseline.py dspark \
+python eval.py --method dspark \
     --target_name_or_path Qwen/Qwen3-8B \
     --draft_name_or_path deepseek-ai/dspark_qwen3_8b_block7 \
     --max-new-tokens 512
 
-python eval_baseline.py dflash \
+python eval.py --method dflash \
     --target_name_or_path Qwen/Qwen3-8B \
     --draft_name_or_path deepseek-ai/dflash_qwen3_8b_block7 \
     --max-new-tokens 512
 
-python eval_baseline.py eagle3 \
+python eval.py --method eagle3 \
     --target_name_or_path Qwen/Qwen3-8B \
     --draft_name_or_path deepseek-ai/eagle3_qwen3_8b_ttt7 \
     --max-new-tokens 512
@@ -94,7 +94,7 @@ python eval_baseline.py eagle3 \
 and the autoregressive baseline:
 
 ```bash
-python eval_baseline.py ar \
+python eval.py --method ar \
     --target_name_or_path Qwen/Qwen3-8B \
     --max-new-tokens 512
 ```
@@ -107,6 +107,7 @@ python eval_baseline.py ar \
 ├── NOTICE
 ├── README.md
 ├── checkpoint.py                 # Download checkpoints
+├── cuda_evaluator.py             # CUDA graph based evaluator for non-parallel baselines
 ├── data
 │   ├── generate.py               # Generate target responses
 │   ├── launch_sglang_server.sh
@@ -116,26 +117,33 @@ python eval_baseline.py ar \
 │       └── readme.md
 ├── deepspec
 │   ├── eval
-│   │   ├── base_evaluator.py     # Evaluation framework
+│   │   ├── ar.py                 # Evaluator: autoregressive baseline
+│   │   ├── base_evaluator.py     # Base evaluator class
 │   │   ├── dspark                # Evaluator: DSpark, DFlash
 │   │   ├── eagle3                # Evaluator: EAGLE-3
 │   │   └── psd.py                # Evaluator: parallel speculative decoding
 │   └── ...
 ├── deliverables                  # Final project report and presentation
-├── engine.py                     # Inference engine
-├── engine_target.py              # Optimized target execution
-├── eval.py                       # Evaluate
-├── eval_ar.py                    # Evaluate autoregressive baseline
+├── engine.py                     # Inference engine for parallel frameworks
+├── eval.py                       # Evaluate speculative decoding methods
 ├── eval_datasets                 # Benchmark datasets
-├── eval_baseline.py              # Evaluate baselines
 ├── model.py                      # Accelerated parallel speculative decoding framework
-├── modeling_qwen3.py             # Qwen3 target
+├── modeling_qwen3.py             # Qwen3 target with speculative refinement support
 ├── profiling.py                  # Profiler
 ├── psd.py                        # Parallel speculative decoding without speculative refinement
 ├── requirements.txt
 ├── results                       # Benchmark and profiling results
 └── train.py                      # Train for speculative refinement
 ```
+
+## Edits (Post-Submission)
+
+- renamed `engine_target.py` to `cuda_evaluator.py` and simplified it
+- small tweaks and simplification in `engine.py`, `profiling.py`
+- changed `profiling.py` to write its benchmark profiling results to `profile_bench.csv`
+- simplified `eval.py` to encompass `eval_baseline.py`
+- renamed and moved `eval_ar.py` to `deepspec/eval/ar.py`
+- modifications to readme (profiling, eval, file structure) 
 
 ## Team Information
 

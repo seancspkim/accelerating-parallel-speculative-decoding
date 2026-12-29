@@ -1,12 +1,13 @@
 """
-Accelerated parallel speculative decoding with speculative refinement.
+Accelerated parallel speculative decoding.
+Use speculative refinement to skip critical path refinement in most cases.
 """
 
+import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from deepspec.modeling.dspark.common import extract_context_feature
-from modeling_qwen3 import Qwen3ForCausalLM
 import copy
 from torch.profiler import record_function
 
@@ -68,6 +69,7 @@ class AcceleratedPSD(nn.Module):
         self.speculator_model = speculator_model
         self.target_norm = copy.deepcopy(self.target_model.model.norm).eval().requires_grad_(False)
         self.target_lm_head = copy.deepcopy(self.target_model.lm_head).eval().requires_grad_(False)
+        self.eager_draft = os.getenv("EAGER_DRAFT") == "1"
 
         # device
         self.target_device = torch.device("cuda:0")
@@ -100,17 +102,19 @@ class AcceleratedPSD(nn.Module):
         self.static_context_kv = None # draft's kv cache
         self.cached_context_len = 0 # length of context already cached
 
+        # profiler
+        self.profiler = None
+
     # -----------------------------------------------------------------------------
     # PSD operations
 
     def get_h_target_live(self, hidden_states):
-        """ Get the live hidden state of target for speculative refinement """
+        """Get the live hidden state of target for speculative refinement."""
         self.h_target_live_src = hidden_states[:, :BLOCK + 1, :]
         self.h_target_live_event.record(self.target_stream) # signal ready
 
     @torch.inference_mode()
     def prefill(self, target_model, prefix, cache):
-        """ Prefill """
         self.cached_context_len = 0
         with record_function("target_prefill"):
             prefill = target_model(input_ids=prefix, past_key_values=cache, use_cache=True, output_hidden_states=True)
@@ -119,7 +123,7 @@ class AcceleratedPSD(nn.Module):
         return h
     
     def get_queries(self, verify_idx):
-        """ Get absolute query indices (verification block and new draft positions for every possible verification outcome) """
+        """Get absolute query indices (verification block and new draft positions for every possible verification outcome)."""
         verification_block = list(range(verify_idx, verify_idx + BLOCK + 1))
         q_indices = verification_block
         for accept_count in range(BLOCK + 1):
@@ -129,7 +133,7 @@ class AcceleratedPSD(nn.Module):
         return q_indices
 
     def get_attention_mask(self):
-        """ Creates an attention mask with causal attention up to the end of verification block and bidirectional attention among new draft positions """
+        """Create an attention mask with causal attention up to the end of verification block and bidirectional attention among new draft positions."""
         n_q = BLOCK + 1 + (BLOCK + 1) * BLOCK
         ctx_len = self.static_context_kv[0][0].shape[-2]
         n_kv = ctx_len + n_q # context and queries
@@ -149,7 +153,7 @@ class AcceleratedPSD(nn.Module):
         return mask[None, None, :, :]
 
     def get_first_attention_mask(self, q_indices):
-        """ Create attention mask for first draft (without multiple branches) """
+        """Create attention mask for first draft (without multiple branches)."""
         end_of_prompt_idx = q_indices[0]
         n_q = BLOCK
         n_kv = end_of_prompt_idx + n_q
@@ -160,14 +164,14 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def refinement(self, h_backbone, unrefined_logits, prev_token):
-        """ Run markov refinement initially conditioning on prev_token """
+        """Run markov refinement initially conditioning on prev_token."""
         with record_function("markov_refinement"):
             draft_tokens, draft_logits = self.draft_model.sample_draft_tokens(unrefined_logits, first_prev_token_ids=prev_token.reshape(-1), hidden_states=h_backbone, temperature=1.0)
             draft_probs = torch.softmax(draft_logits.float(), dim=-1)
         return draft_tokens, draft_probs
 
     def first_draft(self, h, prev_token, end_of_prompt_idx):
-        """ Generate the first draft """
+        """Generate the first draft."""
         draft_placeholders = torch.full((1, BLOCK - 1), self.draft_model.mask_token_id, device=self.draft_device, dtype=torch.long)
         q = torch.cat([prev_token, draft_placeholders], dim=1)
         q_embd = self.draft_model.embed_tokens(q)
@@ -181,7 +185,7 @@ class AcceleratedPSD(nn.Module):
         return draft_tokens, draft_probs
     
     def accept_rule(self, target_probs, draft_probs, proposed_token, sample_replacement=True):
-        """ Apply accept/reject rule (for speculative refinement) """
+        """Apply accept/reject rule (for speculative refinement)."""
         p = target_probs[0, proposed_token]
         q = draft_probs[0, proposed_token]
         a = (p / q).clamp(max=1.0) # accept with probability a
@@ -200,7 +204,7 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def verification(self, target_probs, draft_probs, draft_tokens):
-        """ Target verification on draft tokens """
+        """Target verification on draft tokens."""
         p = target_probs.gather(-1, draft_tokens.unsqueeze(-1)).squeeze(-1)
         q = draft_probs.gather(-1, draft_tokens.unsqueeze(-1)).squeeze(-1)
         a = (p / q).clamp(max=1.0)
@@ -216,7 +220,7 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def speculative_refine(self, h_backbone, unrefined_logits, h_target_live, draft_probs):
-        """ Speculatively precompute refinement on draft representations """
+        """Speculatively precompute refinement on draft representations."""
         with torch.autocast(device_type="cuda", dtype=dtype):
             with record_function("speculator_forward"):
                 h_speculator = self.speculator_model(h_target_live.squeeze(0).to(dtype)) # predict final target hidden states
@@ -235,7 +239,7 @@ class AcceleratedPSD(nn.Module):
         return draft_tokens, draft_probs, speculator_probs, cond_tokens
 
     def verify_speculation(self, accept_count, draft_tokens, draft_probs, speculator_probs, cond_tokens, h_backbone, unrefined_logits, target_residual=None, bonus_probs=None):
-        """ Verify speculative refinement and finalize draft """
+        """Verify speculative refinement and finalize draft."""
         branch = slice(accept_count, accept_count+1)
         if accept_count < BLOCK:
             with record_function("verify_speculation_reject_branch"):
@@ -257,7 +261,7 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def capture_target_graph(self, cache, verification_idx, verification_block):
-        """ Capture target model's verification forward pass """
+        """Capture target model's verification forward pass."""
         self.static_verification_block = verification_block.clone()
         self.static_verification_indices = torch.arange(BLOCK + 1, device=self.target_device).unsqueeze(0) + verification_idx
         self.static_kv_indices = torch.arange(cache.layers[0].keys.shape[-2], device=self.target_device)
@@ -291,7 +295,7 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def replay_target_graph(self, cache, verification_idx, verification_block):
-        """ Replay the captured target CUDA graph """
+        """Replay the captured target CUDA graph."""
         # capture graph if not yet captured
         if self.target_graph is None:
             self.capture_target_graph(cache, verification_idx, verification_block) 
@@ -311,7 +315,7 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def update_context_kv(self, h_target, verification_idx):
-        """ Update kv cache with new context hidden states """
+        """Update kv cache with new context hidden states."""
         start = self.cached_context_len
         end = verification_idx
         if start == end:
@@ -328,7 +332,7 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def capture_draft_graph(self, cache, verification_idx, draft_spine, h_target):
-        """ Capture draft graph """
+        """Capture draft graph."""
         ctxlen = cache.layers[0].keys.shape[-2]
         self.static_context_kv = tuple(
             (
@@ -347,48 +351,57 @@ class AcceleratedPSD(nn.Module):
 
         self.update_context_kv(h_target, verification_idx)
 
-        def draft_forward():
-            q = torch.cat([self.static_draft_spine, self.static_placeholders], dim=1)
-            q_embd = self.draft_model.embed_tokens(q)
-            q_indices = (self.static_query_offsets + self.static_verification_idx).unsqueeze(0)
-            with record_function("mdflash_attention_mask"):
-                attn_mask = self.get_attention_mask()
-            with record_function("draft_backbone_forward"):
-                h_backbone = self.draft_model._forward_backbone(position_ids=q_indices, attention_mask=attn_mask, noise_embedding=q_embd, context_kv=self.static_context_kv)
-            h_backbone = h_backbone[:, BLOCK + 1:]
-            with record_function("draft_compute_logits"):
-                unrefined_logits = self.draft_model.compute_logits(h_backbone)
-            with record_function("reshape_draft_outputs"):
-                h_backbone = h_backbone.reshape(BLOCK + 1, BLOCK, -1) 
-                unrefined_logits = unrefined_logits.reshape(BLOCK + 1, BLOCK, -1) 
-            return h_backbone, unrefined_logits
+        if os.getenv("EAGER_DRAFT") == "1":
+            return
 
         # warmup
         with torch.cuda.stream(self.draft_stream):
             for _ in range(3):
-                draft_forward()
+                self.draft_forward()
 
         self.draft_stream.synchronize()
 
         # capture graph
         self.draft_graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.draft_graph, stream=self.draft_stream):
-            self.static_draft_h, self.static_draft_logits = draft_forward()
+            self.static_draft_h, self.static_draft_logits = self.draft_forward()
+
+    def draft_forward(self):
+        q = torch.cat([self.static_draft_spine, self.static_placeholders], dim=1)
+        q_embd = self.draft_model.embed_tokens(q)
+        q_indices = (self.static_query_offsets + self.static_verification_idx).unsqueeze(0)
+        with record_function("mdflash_attention_mask"):
+            attn_mask = self.get_attention_mask()
+        with record_function("draft_backbone_forward"):
+            h_backbone = self.draft_model._forward_backbone(position_ids=q_indices, attention_mask=attn_mask, noise_embedding=q_embd, context_kv=self.static_context_kv)
+        h_backbone = h_backbone[:, BLOCK + 1:]
+        with record_function("draft_compute_logits"):
+            unrefined_logits = self.draft_model.compute_logits(h_backbone)
+        with record_function("reshape_draft_outputs"):
+            h_backbone = h_backbone.reshape(BLOCK + 1, BLOCK, -1)
+            unrefined_logits = unrefined_logits.reshape(BLOCK + 1, BLOCK, -1)
+        return h_backbone, unrefined_logits
 
     @torch.inference_mode()
     def replay_draft_graph(self, cache, verification_idx, draft_spine, h_target):
-        """ Replay draft graph """
-        if self.draft_graph is None:
+        """Replay draft graph."""
+        eager = os.getenv("EAGER_DRAFT") == "1"
+        if eager:
+            if self.static_context_kv is None:
+                self.capture_draft_graph(cache, verification_idx, draft_spine, h_target)
+        elif self.draft_graph is None:
             self.capture_draft_graph(cache, verification_idx, draft_spine, h_target)
         self.static_draft_spine.copy_(draft_spine)
         self.static_verification_idx.fill_(verification_idx)
         self.update_context_kv(h_target, verification_idx)
+        if eager:
+            return self.draft_forward()
         self.draft_graph.replay()
         return self.static_draft_h, self.static_draft_logits
 
     @torch.inference_mode()
     def capture_speculator_graph(self, h_backbone, unrefined_logits, h_target_live, draft_probs):
-        """ Capture speculator graph """
+        """Capture speculator graph."""
         self.static_h_target_live = h_target_live.clone()
         self.static_speculator_draft_probs = draft_probs.clone()
 
@@ -409,7 +422,9 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def replay_speculator_graph(self, h_backbone, unrefined_logits, h_target_live, draft_probs):
-        """ Replay speculator graph """
+        """Replay speculator graph."""
+        if os.getenv("EAGER_DRAFT") == "1":
+            return self.speculative_refine(h_backbone, unrefined_logits, h_target_live, draft_probs)
         if self.speculator_graph is None:
             self.capture_speculator_graph(h_backbone, unrefined_logits, h_target_live, draft_probs)
         self.static_h_target_live.copy_(h_target_live)
@@ -419,7 +434,7 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def capture_fallback_graph(self, h_backbone, unrefined_logits, cond_token):
-        """ Capture fallback refinement graph """
+        """Capture fallback refinement graph."""
         self.static_fallback_h_backbone = h_backbone.clone()
         self.static_fallback_unrefined_logits = unrefined_logits.clone()
         self.static_fallback_cond_token = cond_token.reshape(-1).clone()
@@ -439,7 +454,9 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def replay_fallback_graph(self, h_backbone, unrefined_logits, cond_token):
-        """ Replay fallback refinement graph """
+        """Replay fallback refinement graph."""
+        if os.getenv("EAGER_DRAFT") == "1":
+            return self.refinement(h_backbone, unrefined_logits, cond_token)
         if self.fallback_graph is None:
             self.capture_fallback_graph(h_backbone, unrefined_logits, cond_token)
         self.static_fallback_h_backbone.copy_(h_backbone)
@@ -453,8 +470,7 @@ class AcceleratedPSD(nn.Module):
 
     @torch.inference_mode()
     def forward(self, cache, verification_idx, verification_block, draft_probs, h_target):
-        """ One round of parallel speculative decoding """
-
+        """One round of parallel speculative decoding."""
         # setup and ensure that previous round is done
         verification_block_target_device = verification_block.to(self.target_device)
         verification_block_draft_device = verification_block.to(self.draft_device)
